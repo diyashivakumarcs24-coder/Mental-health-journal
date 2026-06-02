@@ -1,0 +1,214 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // ===============================================================
+    // Assumed Data Model
+    // ===============================================================
+    //
+    // Collection: users
+    // Document ID: userId (UID)
+    // Fields:
+    //   - uid: string (required)
+    //   - email: string (required, PII)
+    //   - displayName: string (required)
+    //   - photoURL: string (optional)
+    //   - role: string (required, student/admin)
+    //   - points: number (required)
+    //   - level: number (required)
+    //
+    // Collection: posts
+    // Document ID: postId
+    // Fields:
+    //   - authorUid: string (required)
+    //   - authorName: string (required)
+    //   - content: string (required)
+    //   - category: string (required)
+    //   - imageUrl: string (optional)
+    //   - likesCount: number (required)
+    //   - likedBy: list (required)
+    //   - createdAt: timestamp (required)
+    //
+    // Collection: comments
+    // Document ID: commentId
+    // Fields:
+    //   - postId: string (required)
+    //   - authorUid: string (required)
+    //   - authorName: string (required)
+    //   - content: string (required)
+    //   - parentId: string (optional)
+    //   - createdAt: timestamp (required)
+    //
+    // Collection: moods
+    // Document ID: moodId
+    // Fields:
+    //   - userId: string (required)
+    //   - mood: string (required)
+    //   - note: string (optional)
+    //   - answers: map (optional)
+    //   - createdAt: timestamp (required)
+    //
+    // Collection: schedules
+    // Document ID: scheduleId
+    // Fields:
+    //   - userId: string (required)
+    //   - title: string (required)
+    //   - type: string (required, exam/deadline/sleep)
+    //   - startTime: string (required, ISO 8601)
+    //   - status: string (required, pending/completed)
+    //
+    // Collection: notifications
+    // Document ID: notificationId
+    // Fields:
+    //   - userId: string (required)
+    //   - type: string (required)
+    //   - title: string (required)
+    //   - message: string (required)
+    //   - read: bool (required)
+    //   - createdAt: timestamp (required)
+    //
+    // ===============================================================
+
+    // Helper Functions
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+    function isOwner(userId) {
+      return isAuthenticated() && request.auth.uid == userId;
+    }
+    function isDocOwner() {
+      return isAuthenticated() && request.auth.uid == resource.data.authorUid;
+    }
+    function isMoodOwner() {
+      return isAuthenticated() && request.auth.uid == resource.data.userId;
+    }
+    function isScheduleOwner() {
+      return isAuthenticated() && request.auth.uid == resource.data.userId;
+    }
+    function isNotificationOwner() {
+      return isAuthenticated() && request.auth.uid == resource.data.userId;
+    }
+    function isAdmin() {
+      return isAuthenticated() && (
+        get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'admin' ||
+        (request.auth.token.email == "Dshivakumar5270@gmail.com" && request.auth.token.email_verified == true)
+      );
+    }
+
+    // Validation Functions
+    function isValidUser(data) {
+      return data.uid is string && data.email is string && 
+             data.displayName is string && data.displayName.size() < 100 &&
+             data.points is number && data.level is number &&
+             data.role in ['student', 'admin'];
+    }
+    function isValidPost(data) {
+      return data.content is string && data.content.size() < 5000 &&
+             data.category in ['general', 'loneliness', 'academic', 'body-image', 'relationships', 'helpline'] &&
+             data.likesCount is number && data.likedBy is list;
+    }
+    function isValidMood(data) {
+      return data.mood is string && data.userId == request.auth.uid;
+    }
+    function isValidSchedule(data) {
+      return data.title is string && data.type in ['exam', 'deadline', 'sleep'] && data.userId == request.auth.uid;
+    }
+    function isValidComment(data) {
+      return data.content is string && data.content.size() < 1000 && data.postId is string;
+    }
+    function isValidNotification(data) {
+      return data.userId is string && data.type is string && 
+             data.title is string && data.title.size() < 200 &&
+             data.message is string && data.message.size() < 1000 &&
+             data.read is bool;
+    }
+
+    match /users/{userId} {
+      allow read: if isAuthenticated();
+      allow create: if isOwner(userId) && isValidUser(request.resource.data) && request.resource.data.role == 'student';
+      allow update: if isAuthenticated() && (
+        (isOwner(userId) && isValidUser(request.resource.data) && (request.resource.data.role == resource.data.role || isAdmin())) ||
+        (isAdmin() && isValidUser(request.resource.data)) ||
+        (request.resource.data.diff(resource.data).affectedKeys().hasOnly(['points', 'level']))
+      );
+    }
+
+    match /notifications/{notificationId} {
+      allow read: if isNotificationOwner();
+      allow create: if isAuthenticated() && isValidNotification(request.resource.data);
+      allow update: if isNotificationOwner() && isValidNotification(request.resource.data);
+      allow delete: if isNotificationOwner();
+    }
+
+    match /posts/{postId} {
+      allow read: if isAuthenticated();
+      allow create: if isAuthenticated() && isValidPost(request.resource.data) &&
+        // support both field names: userId (new) and authorUid (legacy)
+        (request.resource.data.userId == request.auth.uid ||
+         request.resource.data.authorUid == request.auth.uid);
+      allow update: if isAuthenticated() && (
+        (isDocOwner() && isValidPost(request.resource.data)) ||
+        (request.auth.uid == resource.data.userId && isValidPost(request.resource.data)) ||
+        (request.resource.data.diff(resource.data).affectedKeys().hasOnly(['likesCount', 'likedBy'])) ||
+        isAdmin()
+      );
+      allow delete: if isDocOwner() ||
+        (isAuthenticated() && request.auth.uid == resource.data.userId) ||
+        isAdmin();
+      onSnapshot(q, snapshot => {
+  console.log(
+    "User:",
+    user.uid,
+    "Category:",
+    activeCategory,
+    "Posts:",
+    snapshot.docs.length
+  );
+
+  setPosts(
+    snapshot.docs.map(d => ({
+      id: d.id,
+      ...d.data()
+    }))
+  );
+});
+    }
+
+    match /posts/{postId}/comments/{commentId} {
+      allow read: if isAuthenticated();
+      allow create: if isAuthenticated() && request.resource.data.userId == request.auth.uid;
+      allow update, delete: if isAuthenticated() && request.auth.uid == resource.data.userId;
+    }
+
+    match /moods/{moodId} {
+      allow read: if isMoodOwner();
+      allow create: if isAuthenticated() && isValidMood(request.resource.data);
+      allow update, delete: if isMoodOwner() && isValidMood(request.resource.data);
+    }
+
+    match /schedules/{scheduleId} {
+      allow read: if isScheduleOwner();
+      allow create: if isAuthenticated() && isValidSchedule(request.resource.data);
+      allow update, delete: if isScheduleOwner() && isValidSchedule(request.resource.data);
+    }
+
+    match /communityNotifications/{docId} {
+      allow read: if isAuthenticated();
+      allow create: if isAuthenticated();
+    }
+
+    match /weeklyTasks/{taskId} {
+      allow read, write: if isAuthenticated() && request.auth.uid == resource.data.userId;
+      allow create: if isAuthenticated() && request.resource.data.userId == request.auth.uid;
+    }
+
+    match /chatHistory/{docId} {
+      allow read, write: if isAuthenticated() && request.auth.uid == resource.data.userId;
+      allow create: if isAuthenticated() && request.resource.data.userId == request.auth.uid;
+    }
+
+    match /journal/{docId} {
+      allow read, write: if isAuthenticated() && request.auth.uid == resource.data.userId;
+      allow create: if isAuthenticated() && request.resource.data.userId == request.auth.uid;
+    }
+  }
+}

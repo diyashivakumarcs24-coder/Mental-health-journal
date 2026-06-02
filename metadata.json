@@ -1,0 +1,5 @@
+{
+  "name": "Bloom: Student Peer Support",
+  "description": "A safe community for students to find emotional support, track their mood in the Mind Garden, and access AI-powered crisis assistance.",
+  "requestFramePermissions": ["geolocation"]
+}
